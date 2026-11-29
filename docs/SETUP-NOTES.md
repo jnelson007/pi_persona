@@ -61,9 +61,14 @@ fixed upstream (resemble-ai/chatterbox).
 with defaults; the settings panel never catches it, so pi exits with
 "uncaughtException: Refusing to overwrite the existing voice settings".
 
-Fix: a try/catch around the panel's saveConfig delegate in
-`~/.pi/agent/npm/node_modules/pi-voicekit/extensions/voice.ts` (logs
-"voice save refused" instead of crashing).
+Fix: a `safeSaveConfig` helper (try/catch + stderr log) defined right after
+the `configSource` declaration in
+`~/.pi/agent/npm/node_modules/pi-voicekit/extensions/voice.ts`, with ALL six
+saveConfig call sites routed through it (migration save, panel delegate,
+holdThresholdMs save, voice-speak-toggle save, onboarding-shown save,
+headless onboarding delegate). A refused save logs "voice save refused"
+instead of crashing. Source of truth: `~/pi-voice/patches/voicekit-patch.sh`
+(public: github.com/jnelson007/pi_persona).
 
 Re-apply after a pi-voicekit reinstall (the playbook does it automatically):
   bash ~/ansible/files/voicekit-patch.sh
