@@ -1,0 +1,20 @@
+[Unit]
+Description=Chatterbox TTS daemon (pi /persona voice)
+Documentation=file://$HOME/pi-voice/docs/SETUP-NOTES.md
+After=default.target
+
+[Service]
+Type=simple
+# Restart=no on purpose: /persona mute sends __quit__ and expects the daemon
+# (and its ~2.5GB) to be gone. A restarted daemon would defeat that.
+Restart=no
+ExecStart=%h/.venvs/chatterbox/bin/python %h/voices/tts-daemon.py
+# pi child processes don't inherit XDG_RUNTIME_DIR; the daemon also sets it
+# itself, this is belt-and-suspenders for aplay.
+Environment=XDG_RUNTIME_DIR=/run/user/%U
+# If a client connects and the daemon is mid model-load, give it time.
+TimeoutStartSec=120
+TimeoutStopSec=15
+
+[Install]
+WantedBy=default.target

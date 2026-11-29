@@ -1,0 +1,20 @@
+# generated / local
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+
+# voice sample — BRING YOUR OWN (privacy: never commit someone's voice)
+daemon/reference.wav
+
+# baked artifacts (recreate with daemon/tts-gen.py)
+*.wav
+
+# runtime
+*.sock
+*.log
+
+# secrets
+.env
+auth.json

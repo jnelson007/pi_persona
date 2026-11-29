@@ -1,0 +1,52 @@
+#!/bin/bash
+# Usage: tts-clone "text to speak"
+#
+# Paths resolve from env, then $HOME defaults. Set TTS_REFERENCE and/or
+# TTS_PYTHON to point elsewhere.
+TEXT="$1"
+REF="${TTS_REFERENCE:-$HOME/voices/reference.wav}"
+OUT="${TTS_CLONE_OUT:-/tmp/tts_clone_output.wav}"
+VENV_PYTHON="${TTS_PYTHON:-$HOME/.venvs/chatterbox/bin/python}"
+
+if [ -z "$TEXT" ]; then
+  echo "Usage: tts-clone \"text to speak\"" >&2
+  exit 1
+fi
+
+if [ ! -f "$REF" ]; then
+  echo "Error: Reference audio not found at $REF" >&2
+  echo "Set TTS_REFERENCE or place a voice sample at \$HOME/voices/reference.wav" >&2
+  exit 1
+fi
+
+if [ ! -x "$VENV_PYTHON" ]; then
+  echo "Error: Python interpreter not found at $VENV_PYTHON" >&2
+  echo "Set TTS_PYTHON to a python with chatterbox-tts installed" >&2
+  exit 1
+fi
+
+"$VENV_PYTHON" -c "
+import torch
+from chatterbox.tts_turbo import ChatterboxTurboTTS
+import numpy as np, soundfile as sf
+import sys, time
+
+start = time.time()
+model = ChatterboxTurboTTS.from_pretrained(device='cpu', nano=True)
+wav = model.generate(text=sys.argv[1], audio_prompt_path=sys.argv[2], norm_loudness=False)
+arr = wav.squeeze(0).numpy() if wav.dim() > 1 else wav.numpy()
+
+# Normalize to -16 dBFS (typical voice level)
+target = 10 ** (-16 / 20)
+rms = np.sqrt(np.mean(arr ** 2))
+if rms > 0:
+    arr = arr * (target / rms)
+arr = np.clip(arr, -1.0, 1.0)
+
+sf.write(sys.argv[3], arr, model.sr)
+elapsed = time.time() - start
+duration = len(arr) / model.sr
+print(f'Generated {duration:.1f}s audio in {elapsed:.1f}s', file=sys.stderr)
+" "$TEXT" "$REF" "$OUT" 2>&1 | grep -v "^\s*$"
+
+aplay "$OUT" 2>/dev/null
