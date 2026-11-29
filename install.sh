@@ -25,7 +25,7 @@ UNIT="$HOME/.config/systemd/user/tts-daemon.service"
 
 say() { printf '\n== %s\n' "$*"; }
 
-say "1/6 venv + chatterbox"
+say "1/5 venv + chatterbox"
 if [ "$SKIP_VENV" -eq 1 ]; then
   echo "skipping (--skip-venv); using $VENV"
 else
@@ -37,7 +37,7 @@ else
 fi
 PY="$VENV/bin/python"
 
-say "2/6 deploy daemon files -> $VOICES"
+say "2/5 deploy daemon files -> $VOICES"
 mkdir -p "$VOICES"
 cp daemon/tts-daemon.py daemon/tts-client.py daemon/tts-gen.py \
    daemon/ack-lines.json "$VOICES/"
@@ -57,11 +57,11 @@ else
   fi
 fi
 
-say "3/6 deploy pi extension"
+say "3/5 deploy pi extension"
 mkdir -p "$(dirname "$EXT")"
 cp extension/persona.ts "$EXT"
 
-say "4/6 runtime dirs + acks"
+say "4/5 runtime dirs + acks"
 mkdir -p "$RT/acks"
 if [ "$SKIP_ACKS" -eq 1 ]; then
   echo "skipping ack bake (--skip-acks)"
@@ -69,14 +69,11 @@ else
   "$PY" "$VOICES/tts-gen.py"
 fi
 
-say "5/6 systemd unit"
+say "5/5 systemd unit"
 mkdir -p "$(dirname "$UNIT")"
 cp systemd/tts-daemon.service "$UNIT"
 systemctl --user daemon-reload
 systemctl --user enable tts-daemon.service
-
-say "6/6 voicekit patch"
-bash patches/voicekit-patch.sh || echo "patcher reported an issue (continuing)"
 
 cat <<EOF
 

@@ -14,7 +14,6 @@ daemon/tts-gen.py           bakes the pre-recorded "thinking" acks
 daemon/ack-lines.json       the 8 ack phrases
 daemon/reference.wav        YOUR voice sample (24 kHz WAV)  <-- NOT IN GIT
 systemd/tts-daemon.service  user unit, Restart=no (deliberate)
-patches/voicekit-patch.sh   pi-voicekit 0.6.8 saveConfig crash guard
 bin/tts-clone               one-shot CLI: tts-clone "text"
 docs/SETUP-NOTES.md         full setup + operations notes
 ```
@@ -73,20 +72,9 @@ Python defaults are script-relative; override per-run if you move files:
 - Volume is normalized to -16 dBFS at generation time.
 - `aplay` needs `XDG_RUNTIME_DIR`; card 3 is speakers, card 0 is the mic.
 
-## The voicekit patch
-
-`patches/voicekit-patch.sh` guards the `saveConfig` call in
-`pi-voicekit 0.6.8` (voice.ts:2689) that threw "refusing to overwrite
-with defaults" and exited pi silently. Version-gated: no-ops elsewhere.
-
-Known gap: only one of five call sites is guarded (see session notes in
-`~/Work/pi-voice-session-notes.md`). If pi dies silently again, check
-lines 3146, 3185, 3199, 3232 in voice.ts.
-
 ## Runbook
 
 ```sh
 systemctl --user status tts-daemon      # alive?
 tail -f ~/.pi/agent/pi-tts/tts.log     # what did it do?
-pi-tmux sessions && pi-tmux resume <id>   # recover a conversation
 ```

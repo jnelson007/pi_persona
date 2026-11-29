@@ -56,27 +56,6 @@ chatterbox norm_loudness float64 bug - workaround
 (norm_loudness=False) is in the wrapper. Remove it once
 fixed upstream (resemble-ai/chatterbox).
 
-## pi-voicekit 0.6.8 crash patch
-`saveConfig()` throws when it refuses to overwrite an existing `voice` block
-with defaults; the settings panel never catches it, so pi exits with
-"uncaughtException: Refusing to overwrite the existing voice settings".
-
-Fix: a `safeSaveConfig` helper (try/catch + stderr log) defined right after
-the `configSource` declaration in
-`~/.pi/agent/npm/node_modules/pi-voicekit/extensions/voice.ts`, with ALL six
-saveConfig call sites routed through it (migration save, panel delegate,
-holdThresholdMs save, voice-speak-toggle save, onboarding-shown save,
-headless onboarding delegate). A refused save logs "voice save refused"
-instead of crashing. Source of truth: `~/pi-voice/patches/voicekit-patch.sh`
-(public: github.com/jnelson007/pi_persona).
-
-Re-apply after a pi-voicekit reinstall (the playbook does it automatically):
-  bash ~/ansible/files/voicekit-patch.sh
-The script is VERSION-GATED to known-affected versions (currently 0.6.8)
-and idempotent: `patched` | `already-patched` | `skip: ...`.
-Once upstream fixes it (check settings-panel.ts:877 for a try/catch),
-remove the patch task from `omarchy-voice.yml` and drop the script.
-
 ---
 
 ## "Thinking" acknowledgement (fills the dead air)
