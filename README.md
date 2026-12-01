@@ -1,50 +1,84 @@
-# pi-voice
+# Persona
 
-Personal voice stack for [pi](https://pi.dev): persona switching with
-auto-speech, a resident Chatterbox Nano TTS daemon, and a pre-recorded
-"thinking" ack system.
+Clone your voice once, and your local AI speaks in it — offline, on
+hardware you already own. No cloud, no per-minute bills.
 
-## What's in here
+Persona is a resident text-to-speech daemon with voice cloning, built on
+the free, MIT-licensed [Chatterbox](https://huggingface.co/ResembleAI)
+engine. This repo is the finished plumbing: install it, drop in a voice
+sample, talk. Nothing about your voice leaves the machine.
+
+## What you get
+
+- **`tts-clone "text"`** — say anything in your cloned voice, from the shell.
+- **A warm resident daemon** — the model loads once and stays hot, so each
+  sentence is near-instant instead of a cold start.
+- **Chunked, strictly serialized playback** — long text is split at sentence
+  boundaries (~300 chars) and played back with no overlap and no dropped tail.
+- **`-16 dBFS` loudness normalization** baked in, so output is at a sane level.
+- **A pi-agent extension** — `/persona`, `/speak`, `/mute`, `/test` — so a
+  coding agent talks back to you in your cloned voice.
+- **Auto-exit on idle** and a systemd user unit. Installs idempotently.
+
+## Two ways to use it
+
+1. **Standalone (Persona Core).** The CLI + daemon. Any script, any agent,
+   any shell. `tts-clone "hello"` and your computer says it in your voice.
+2. **For pi (Persona for Pi).** Add the extension and your pi agent
+   speaks its answers in your cloned voice, with a pre-recorded "thinking"
+   ack before it starts working.
+
+Same engine, two boxes. The core is the product; pi is the demo.
+
+## Requirements
+
+- Linux with ALSA (`aplay`) or PulseAudio (`paplay`) for output.
+- Python 3.9+ (install.sh creates its own venv — you don't need anything
+  global).
+- A **10–20 second clean voice sample** of the speaker (you). 24 kHz+ WAV,
+  no reverb. This is the only thing you must provide.
+- The Chatterbox engine — `install.sh` pulls it for you (MIT, Resemble AI).
+
+## 60-second quick start
+
+```sh
+git clone <this-repo> ~/persona
+cd ~/persona
+cp /path/to/your-voice.wav daemon/reference.wav   # 10-20s of clean speech
+./install.sh           # venv + chatterbox + acks + systemd + pi extension
+tts-clone "Hello, I am speaking from a daemon on my CPU."
+```
+
+Then restart pi fully (not `/reload`) and try `/persona`, `/speak test`.
+
+That's it. Your voice, spoken by a machine you own.
+
+## Bring your own voice (privacy)
+
+`daemon/reference.wav` is gitignored on purpose. It is a voice sample used
+to clone a speaker, and this repo ships without one. Record 10–20 seconds of
+clean speech (24 kHz+ WAV, no reverb) and place it at `daemon/reference.wav`
+(or point `TTS_REFERENCE` at it).
+
+**A voice print is biometric data. Treat it like a credential.** Never commit
+it to a public repo. If you mirror this to a private repo with your sample,
+make sure that remote is private.
+
+## Layout of the moving parts
 
 ```
 extension/persona.ts        pi extension: /persona, /speak, /mute, /test, acks
-daemon/tts-daemon.py        resident TTS server (Unix socket, ChatterboxTurbo)
+daemon/tts-daemon.py        resident TTS server (Unix socket, Chatterbox)
 daemon/tts-client.py        text -> daemon -> serialized playback
 daemon/tts-gen.py           bakes the pre-recorded "thinking" acks
 daemon/ack-lines.json       the 8 ack phrases
-daemon/reference.wav        YOUR voice sample (24 kHz WAV)  <-- NOT IN GIT
+daemon/reference.wav        YOUR voice sample  <-- NOT IN GIT
 systemd/tts-daemon.service  user unit, Restart=no (deliberate)
 bin/tts-clone               one-shot CLI: tts-clone "text"
 docs/SETUP-NOTES.md         full setup + operations notes
 ```
 
-## Bring your own voice
-
-`daemon/reference.wav` is gitignored on purpose. It is a voice sample
-used to clone a speaker, and this repo ships without one. To use the
-stack, record 10-20 seconds of clean speech (24 kHz+ WAV, no reverb),
-and put it at `daemon/reference.wav` (or point `TTS_REFERENCE` at it).
-
-The same file is deployed to `~/voices/reference.wav` by install.sh.
-
-## Privacy
-
-If you ever commit your own voice sample to a *private* mirror, make
-sure the remote is private. A voice print is biometric data; treat it
-like a credential.
-
-## Quick start (fresh machine)
-
-```sh
-git clone <this-repo> ~/pi-voice
-cd ~/pi-voice
-./install.sh          # venv + chatterbox 0.1.7 + acks + systemd + extension
-tts-clone "hello"     # or use the TTS_* env paths from below
-```
-
-Then restart pi fully (not /reload) and use `/persona`, `/speak test`.
-
-## Layout of the moving parts
+After install, the live copies live at:
 
 - Live extension:   `~/.pi/agent/extensions/persona.ts`
 - Live daemon:      `~/voices/` (daemon, client, ref, ack lines)
@@ -56,11 +90,11 @@ Then restart pi fully (not /reload) and use `/persona`, `/speak test`.
 
 Python defaults are script-relative; override per-run if you move files:
 
-- `TTS_REFERENCE`  path to the reference voice wav
-- `TTS_DAEMON`     path to tts-daemon.py (used by the client)
-- `TTS_PYTHON`     python with the chatterbox venv
-- `TTS_ACK_LINES`  path to ack-lines.json (tts-gen.py)
-- `TTS_DAEMON_IDLE` seconds before the daemon self-exits (default 300)
+- `TTS_REFERENCE`    path to the reference voice wav
+- `TTS_DAEMON`       path to tts-daemon.py (used by the client)
+- `TTS_PYTHON`       python with the chatterbox venv
+- `TTS_ACK_LINES`    path to ack-lines.json (tts-gen.py)
+- `TTS_DAEMON_IDLE`  seconds before the daemon self-exits (default 300)
 
 ## Key behaviors (do not "fix" these)
 
@@ -68,9 +102,9 @@ Python defaults are script-relative; override per-run if you move files:
 - `socket_live()` never unlinks the socket on refused connect
   (unlinking a live daemon's socket is the old "brick bug").
 - The unit is `Restart=no` on purpose — mute/off/silent persona kills it.
-- Chatterbox Nano input limit is ~500 chars; chunks are 300.
+- Chatterbox drifts/repeats past ~500 chars; chunks are 300.
 - Volume is normalized to -16 dBFS at generation time.
-- `aplay` needs `XDG_RUNTIME_DIR`; card 3 is speakers, card 0 is the mic.
+- `aplay` needs `XDG_RUNTIME_DIR`; on this host card 3 is speakers, card 0 mic.
 
 ## Runbook
 
@@ -78,3 +112,9 @@ Python defaults are script-relative; override per-run if you move files:
 systemctl --user status tts-daemon      # alive?
 tail -f ~/.pi/agent/pi-tts/tts.log     # what did it do?
 ```
+
+## License & terms
+
+The Persona code is MIT (see `LICENSE`). It runs on Chatterbox (MIT,
+Resemble AI) which you install yourself — see `TERMS.md` for the consent
+rule and attribution you must honor.

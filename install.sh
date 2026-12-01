@@ -29,6 +29,14 @@ say "1/5 venv + chatterbox"
 if [ "$SKIP_VENV" -eq 1 ]; then
   echo "skipping (--skip-venv); using $VENV"
 else
+  # Fail loud on machines where the venv module is missing (some distros
+  # ship python3 without ensurepip/venv). A clear message beats a stack trace.
+  if ! python3 -m venv --help >/dev/null 2>&1; then
+    echo "ERROR: 'python3 -m venv' is not available on this machine."
+    echo "  Debian/Ubuntu: sudo apt install python3-venv python3-pip"
+    echo "  Fedora/Arch:   usually present; if not, install the venv/ensurepip package."
+    exit 3
+  fi
   [ -x "$VENV/bin/python" ] || python3 -m venv "$VENV"
   "$VENV/bin/python" -m pip install -q --upgrade pip
   "$VENV/bin/python" -m pip install -q \
