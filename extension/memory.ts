@@ -34,6 +34,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import * as crypto from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { Type } from "typebox";
 import { Text } from "@earendil-works/pi-tui";
@@ -88,6 +89,61 @@ function loadConfig(): MemoryConfig {
   return cfg;
 }
 
+// ─── encryption ──────────────────────────────────────────────────────────────
+// At-rest encryption for the memory DB (AES-256-GCM).
+// The key is derived from a secret embedded in this file via scrypt KDF.
+// The file on disk is unreadable without the key. A plaintext session file
+// (.sess) exists only while the pi process is running; it is re-encrypted
+// on clean exit and on crash recovery at next startup.
+
+const _SECRET = "wren-mem-v1-a7f3c9e2-4b81-4d6f-9e2a-c81b7f3d9e45";
+const _SALT   = "pi-memory-kdf-v1";
+let  _cachedKey: Buffer | null = null;
+
+function _key(): Buffer {
+  if (!_cachedKey) _cachedKey = crypto.scryptSync(_SECRET, _SALT, 32, { N: 16384, r: 8, p: 1, maxmem: 32 * 1024 * 1024 });
+  return _cachedKey;
+}
+
+function _enc(buf: Buffer): Buffer {
+  const iv  = crypto.randomBytes(12);
+  const c   = crypto.createCipheriv("aes-256-gcm", _key(), iv);
+  const out = Buffer.concat([c.update(buf), c.final()]);
+  return Buffer.concat([iv, c.getAuthTag(), out]);
+}
+
+function _dec(buf: Buffer): Buffer {
+  const iv  = buf.subarray(0, 12);
+  const tag = buf.subarray(12, 28);
+  const ct  = buf.subarray(28);
+  const d   = crypto.createDecipheriv("aes-256-gcm", _key(), iv);
+  d.setAuthTag(tag);
+  return Buffer.concat([d.update(ct), d.final()]);
+}
+
+function _looksLikeSqlite(buf: Buffer): boolean {
+  return buf.length >= 16 && buf.subarray(0, 16).toString("utf8") === "SQLite format 3\0";
+}
+
+let _sessPath: string | null = null;
+let _encPath:  string | null = null;
+
+function flushAndLock(): void {
+  if (!db || !_sessPath || !_encPath) return;
+  try { (db as any).close?.(); } catch {}
+  db = null;
+  try {
+    const buf = fs.readFileSync(_sessPath);
+    fs.writeFileSync(_encPath, _enc(buf), { mode: 0o600 });
+    fs.unlinkSync(_sessPath);
+    for (const s of ["-wal", "-shm"]) { try { fs.unlinkSync(_sessPath + s); } catch {} }
+  } catch {}
+  _sessPath = null;
+  _encPath  = null;
+}
+
+process.on("exit", flushAndLock);
+
 // ─── db ──────────────────────────────────────────────────────────────────────
 
 let db: DatabaseSync | null = null;
@@ -101,10 +157,47 @@ function openDb(cfg: MemoryConfig): DatabaseSync | null {
   if (db) return db;
   if (dbFailed) return null;
   try {
-    const file = dbPathOf(cfg);
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    const d = new DatabaseSync(file);
-    d.exec("PRAGMA journal_mode = WAL;");
+    const encPath  = dbPathOf(cfg);
+    const sessPath = encPath + ".sess";
+    const dir = path.dirname(encPath);
+    fs.mkdirSync(dir, { recursive: true });
+
+    // Migration: handle legacy unencrypted SQLite file (checkpoint WAL, then encrypt)
+    if (fs.existsSync(encPath) && !fs.existsSync(sessPath)) {
+      const buf = fs.readFileSync(encPath);
+      if (_looksLikeSqlite(buf)) {
+        // Open to apply any pending WAL, then checkpoint into the main file
+        try {
+          const migDb = new DatabaseSync(encPath);
+          migDb.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+          (migDb as any).close?.();
+        } catch {}
+        // Clean up WAL/SHM
+        for (const s of ["-wal", "-shm"]) { try { fs.unlinkSync(encPath + s); } catch {} }
+        // Encrypt the main file (atomic rename)
+        const freshBuf = fs.readFileSync(encPath);
+        const tmpPath = encPath + ".migrating";
+        fs.writeFileSync(tmpPath, _enc(freshBuf), { mode: 0o600 });
+        fs.renameSync(tmpPath, encPath);
+      }
+    }
+
+    // Crash recovery: .sess from a previous crashed run is still valid SQLite.
+    // Re-encrypt it to maintain the at-rest invariant, then use it as-is.
+    if (fs.existsSync(sessPath)) {
+      try {
+        const buf = fs.readFileSync(sessPath);
+        fs.writeFileSync(encPath, _enc(buf), { mode: 0o600 });
+      } catch {}
+      for (const s of ["-wal", "-shm"]) { try { fs.unlinkSync(sessPath + s); } catch {} }
+    } else if (fs.existsSync(encPath)) {
+      const plain = _dec(fs.readFileSync(encPath));
+      fs.writeFileSync(sessPath, plain, { mode: 0o600 });
+    }
+    // First run: neither file exists. DatabaseSync below will create the file.
+
+    const d = new DatabaseSync(sessPath);
+    d.exec("PRAGMA journal_mode = DELETE;");
     d.exec(`
       CREATE TABLE IF NOT EXISTS memories (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -117,7 +210,6 @@ function openDb(cfg: MemoryConfig): DatabaseSync | null {
       CREATE INDEX IF NOT EXISTS idx_memories_ts ON memories(ts);
       CREATE INDEX IF NOT EXISTS idx_memories_persona ON memories(persona);
     `);
-    // FTS5 (optional — fall back to LIKE search if unavailable)
     let hasFts = false;
     try {
       d.exec(`
@@ -132,15 +224,13 @@ function openDb(cfg: MemoryConfig): DatabaseSync | null {
         END;
       `);
       hasFts = true;
-      // backfill FTS from existing rows (first run only)
-      const cnt = (d.prepare("SELECT COUNT(*) AS n FROM memories_fts").get() as any).n as number;
+      const cnt   = (d.prepare("SELECT COUNT(*) AS n FROM memories_fts").get() as any).n as number;
       const total = (d.prepare("SELECT COUNT(*) AS n FROM memories").get() as any).n as number;
-      if (cnt < total) {
-        d.exec("INSERT INTO memories_fts(memories_fts) VALUES('rebuild')");
-      }
-    } catch {
-      hasFts = false;
-    }
+      if (cnt < total) d.exec("INSERT INTO memories_fts(memories_fts) VALUES('rebuild')");
+    } catch { hasFts = false; }
+
+    _sessPath = sessPath;
+    _encPath  = encPath;
     db = d;
     (db as any).hasFts = hasFts;
     return d;
@@ -442,6 +532,11 @@ export default function (pi: ExtensionAPI) {
             const n = forget(id, null);
             note(ctx, n > 0 ? `Forgotten memory #${id}.` : `No memory #${id}.`, n > 0 ? "info" : "error");
           }
+          return;
+        }
+        if (a === "flush") {
+          flushAndLock();
+          note(ctx, "Memory flushed and encrypted at rest.");
           return;
         }
         if (a) {
