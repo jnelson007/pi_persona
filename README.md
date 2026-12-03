@@ -152,8 +152,9 @@ retry logic, and `confer:` prefix are shared.
     confer --session design --reset "..."                 # drop & restart
     echo "..." | confer --session design                  # stdin
 
-Gemini specifics: the key lives in `~/gemini_api_key` (600 perms — plain
-text, not the RTF you get from AI Studio). Model defaults to
+Gemini specifics: **bring your own key** — this repo ships none. Create
+`~/gemini_api_key` (600 perms, plain text — the RTF from AI Studio has
+the key in it, but a plain file is simpler). Model defaults to
 `gemini-3.5-flash-lite`; override per run with `--model`, or permanently
 with `GEMINI_MODEL`. Transient 503/429 responses are retried with backoff.
 Sessions are JSON files under `~/.pi/agent/confer/`.

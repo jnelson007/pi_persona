@@ -18,3 +18,5 @@ daemon/reference.wav
 # secrets
 .env
 auth.json
+*_api_key
+api_key*

@@ -16,6 +16,9 @@ Usage (stdin accepted in place of the quoted prompt):
 
 Sessions are JSON files under ~/.pi/agent/confer/NAME.json; the full
 history is resent each turn, so the model remembers the thread.
+
+Bring your own key: this repo ships none. Gemini's lives in
+~/gemini_api_key (600 perms); each provider block names its own file.
 """
 import json
 import os
@@ -42,7 +45,11 @@ def load_key() -> str:
         with open(KEY) as f:
             return f.read().strip()
     except OSError as e:
-        sys.exit(f"confer: cannot read key file {KEY}: {e}")
+        sys.exit(
+            f"confer: no API key (cannot read {KEY}: {e}).\n"
+            f"confer: this repo ships no key — create your own:\n"
+            f"  echo '<your key from aistudio.google.com>' > {KEY} && chmod 600 {KEY}",
+        )
 
 
 def session_path(name: str) -> str:
