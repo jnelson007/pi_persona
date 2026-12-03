@@ -114,35 +114,19 @@ function loadConfig(): MemoryConfig {
 // stored next to the DB at <dbFile>.key (mode 0600). Anyone without that file
 // cannot read the DB, even with full access to the source.
 //
-// One-time migration: DBs encrypted with the old shared embedded key are
-// transparently decrypted and re-encrypted with the per-install key on first
-// run after this update. _LEGACY_SECRET can be deleted once every install has
-// been through that migration.
+// (The original shared embedded key was removed from source once all
+// installs had migrated to per-install keys; a DB without its key file is
+// unrecoverable by design and is refused loudly on open.)
 //
 // The file on disk is unreadable without the key. A plaintext session file
 // (.sess) exists only while the pi process is running; it is re-encrypted
 // on clean exit and on crash recovery at next startup.
 
-const _LEGACY_SECRET = "wren-mem-v1-a7f3c9e2-4b81-4d6f-9e2a-c81b7f3d9e45";
-const _LEGACY_SALT   = "pi-memory-kdf-v1";
 let  _cachedKey: Buffer | null = null;
 
 function _key(): Buffer {
   if (!_cachedKey) throw new Error("memory: key not loaded");
   return _cachedKey;
-}
-
-function _legacyKey(): Buffer {
-  return crypto.scryptSync(_LEGACY_SECRET, _LEGACY_SALT, 32, { N: 16384, r: 8, p: 1, maxmem: 32 * 1024 * 1024 });
-}
-
-function _legacyDec(buf: Buffer): Buffer {
-  const iv  = buf.subarray(0, 12);
-  const tag = buf.subarray(12, 28);
-  const ct  = buf.subarray(28);
-  const d   = crypto.createDecipheriv("aes-256-gcm", _legacyKey(), iv);
-  d.setAuthTag(tag);
-  return Buffer.concat([d.update(ct), d.final()]);
 }
 
 function _enc(buf: Buffer): Buffer {
@@ -209,19 +193,17 @@ function openDb(cfg: MemoryConfig): DatabaseSync | null {
       if (kb.length !== 32) throw new Error("key file is not 32 bytes");
       _cachedKey = kb;
     } else {
-      _cachedKey = crypto.randomBytes(32);
-      fs.writeFileSync(keyPath, _cachedKey, { mode: 0o600 });
-      // One-time migration: existing DB was encrypted with the old shared
-      // key. Decrypt it and re-encrypt under this install's key.
+      // Key file missing: if a DB already exists and is NOT plaintext SQLite,
+      // it was encrypted by a previous install whose key is gone. Refuse
+      // loudly rather than clobber or silently fail auth later.
       if (fs.existsSync(encPath) && !fs.existsSync(sessPath)) {
         const buf = fs.readFileSync(encPath);
         if (!_looksLikeSqlite(buf)) {
-          const plain = _legacyDec(buf);
-          const tmp = encPath + ".migrating";
-          fs.writeFileSync(tmp, _enc(plain), { mode: 0o600 });
-          fs.renameSync(tmp, encPath);
+          throw new Error("memory: found an encrypted DB without its key file at " + encPath + " — it cannot be decrypted and will not be overwritten. Restore the matching key or delete the file.");
         }
       }
+      _cachedKey = crypto.randomBytes(32);
+      fs.writeFileSync(keyPath, _cachedKey, { mode: 0o600 });
     }
 
     // Migration: handle legacy unencrypted SQLite file (checkpoint WAL, then encrypt)
