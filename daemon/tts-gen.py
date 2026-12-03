@@ -22,7 +22,8 @@ import json
 
 import numpy as np
 import soundfile as sf
-from chatterbox.tts_turbo import ChatterboxTurboTTS
+# Chatterbox is imported lazily in local mode only — remote mode just needs
+# numpy+soundfile and the container's HTTP endpoint.
 
 HOME = os.path.expanduser("~")
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -30,6 +31,10 @@ REF = os.environ.get("TTS_REFERENCE", os.path.join(HERE, "reference.wav"))
 LINES = os.environ.get("TTS_ACK_LINES", os.path.join(HERE, "ack-lines.json"))
 OUT = os.path.join(HOME, ".pi", "agent", "pi-tts", "acks")
 MANIFEST = os.path.join(OUT, "acks.json")
+BACKEND = os.environ.get("TTS_BACKEND", "local").strip().lower()
+if BACKEND in ("docker", "container"):
+    BACKEND = "remote"
+REMOTE_URL = os.environ.get("TTS_REMOTE_URL", "http://127.0.0.1:5000").rstrip("/")
 
 
 def normalize(arr: np.ndarray) -> np.ndarray:
@@ -63,41 +68,60 @@ def main() -> int:
         return 1
 
     os.makedirs(OUT, exist_ok=True)
-    dev = os.environ.get("TTS_DEVICE", "cpu").strip().lower()
-    if dev in ("auto", "cuda", "gpu"):
+    if BACKEND != "local":
+        # Remote: bake from the container (or any Chatterbox HTTP server).
+        import tts_remote
+        url = REMOTE_URL
         try:
-            import torch
-            dev = "cuda" if torch.cuda.is_available() else "cpu"
-        except Exception:
+            info = tts_remote.health(url)
+        except Exception as e:
+            print(f"remote backend unreachable at {url}: {e}", file=sys.stderr)
+            return 1
+        print(f"remote backend: {url} ({info})")
+
+        def gen(text):
+            return tts_remote.generate(url, text)
+    else:
+        dev = os.environ.get("TTS_DEVICE", "cpu").strip().lower()
+        if dev in ("auto", "cuda", "gpu"):
+            try:
+                import torch
+                dev = "cuda" if torch.cuda.is_available() else "cpu"
+            except Exception:
+                dev = "cpu"
+        elif dev != "cpu":
             dev = "cpu"
-    elif dev != "cpu":
-        dev = "cpu"
-    model_choice = os.environ.get("TTS_MODEL", "nano").strip().lower()
-    nano = model_choice != "turbo"
-    print(f"loading model (one-time, ~9s, device={dev}, model={'turbo' if not nano else 'nano'}) ...")
-    try:
-        model = ChatterboxTurboTTS.from_pretrained(device=dev, nano=nano)
-    except Exception as e:
-        if nano:
-            raise
-        print(f"turbo model failed ({e!r}); falling back to nano", file=sys.stderr)
-        model = ChatterboxTurboTTS.from_pretrained(device=dev, nano=True)
+        model_choice = os.environ.get("TTS_MODEL", "nano").strip().lower()
+        nano = model_choice != "turbo"
+        print(f"loading model (one-time, ~9s, device={dev}, model={'turbo' if not nano else 'nano'}) ...")
+        try:
+            from chatterbox.tts_turbo import ChatterboxTurboTTS
+            model = ChatterboxTurboTTS.from_pretrained(device=dev, nano=nano)
+        except Exception as e:
+            if nano:
+                raise
+            print(f"turbo model failed ({e!r}); falling back to nano", file=sys.stderr)
+            model = ChatterboxTurboTTS.from_pretrained(device=dev, nano=True)
+
+        def gen(text):
+            wav = model.generate(
+                text=text,
+                audio_prompt_path=REF,
+                norm_loudness=False,
+            )
+            arr = wav.squeeze(0).numpy() if wav.dim() > 1 else wav.numpy()
+            return arr, model.sr
 
     manifest = []
     for i, line in enumerate(lines):
         line = str(line).strip()
         if not line:
             continue
-        wav = model.generate(
-            text=line,
-            audio_prompt_path=REF,
-            norm_loudness=False,
-        )
-        arr = wav.squeeze(0).numpy() if wav.dim() > 1 else wav.numpy()
+        arr, sr = gen(line)
         arr = normalize(arr.astype(np.float32))
         fn = f"ack_{i:02d}.wav"
-        sf.write(os.path.join(OUT, fn), arr, model.sr)
-        dur = len(arr) / model.sr
+        sf.write(os.path.join(OUT, fn), arr, sr)
+        dur = len(arr) / sr
         manifest.append({"file": fn, "dur": round(dur, 2)})
         print(f"  {fn}: {dur:4.2f}s  {line!r}")
 

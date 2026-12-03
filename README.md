@@ -148,7 +148,46 @@ Python defaults are script-relative; override per-run if you move files:
   daemon, and in the shell environment for `tts-gen.py` (ack-bake).
 - `TTS_MODEL`        `nano` (default) or `turbo`. Turbo is higher fidelity but
   heavier; if it fails to load the daemon falls back to nano with a log line.
-  Same split: unit file for the daemon, shell env for `tts-gen.py`.
+  Local mode only. Same split: unit file for the daemon, shell env for
+  `tts-gen.py`.
+- `TTS_BACKEND`      `local` (default) or `remote`. Remote = "docker mode":
+  Chatterbox runs in a container (or on another machine) and the daemon is
+  just a relay+player — no torch/chatterbox needed in this process, and the
+  idle self-exit is disabled automatically since the process holds no model
+  to free. `docker` and `container` are accepted as aliases for `remote`.
+- `TTS_REMOTE_URL`   Server to hit in remote mode, default
+  `http://127.0.0.1:5000` (matches the omarchy-tts-gpu playbook).
+
+### Remote backend (docker mode)
+
+`TTS_BACKEND=remote` makes the daemon a thin relay: it sends text to a
+Chatterbox HTTP server and plays the WAV it gets back. What hardware hosts
+that server is deliberately not this code's concern — a container on a GTX
+1060, a GPU box on the LAN, anything. The contract is two endpoints:
+
+```
+GET  {TTS_REMOTE_URL}/health   -> 200, any JSON   (liveness + info)
+POST {TTS_REMOTE_URL}/tts      {"text": "..."}    -> audio/wav bytes
+```
+
+`daemon/tts_remote.py` is the whole client (stdlib + numpy + soundfile, no
+torch). The container that speaks this contract is defined in
+`ansible/playbooks/omarchy-tts-gpu.yml` (FastAPI server, model pre-loaded in
+VRAM, `REFERENCE_AUDIO` pointed at the same `~/voices/reference.wav` the
+local mode uses).
+
+In remote mode:
+
+- the daemon never loads a model, so `TTS_DEVICE`/`TTS_MODEL` are ignored
+  there — the server's own model is what you get.
+- the idle self-exit is off: the process holds no model, so the timeout has
+  nothing to free, and a dead container is not fixed by churning the relay.
+  If the container is down, the daemon logs it and exits 1 at startup;
+  start the container, then `systemctl --user restart tts-daemon`.
+- `/persona mute` still kills the daemon; the container keeps running and
+  holding its VRAM — that's a pre-loaded service by design.
+- ack-bake (`tts-gen.py`) honors the same `TTS_BACKEND`/`TTS_REMOTE_URL`, so
+  baked acks come from the same engine as live replies.
 
 ## Key behaviors (do not "fix" these)
 

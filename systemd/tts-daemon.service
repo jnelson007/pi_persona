@@ -16,10 +16,17 @@ Environment=XDG_RUNTIME_DIR=/run/user/%U
 # This box runs CPU; on GPU machines set to auto or cuda, then:
 #   systemctl --user daemon-reload && systemctl --user restart tts-daemon
 Environment=TTS_DEVICE=cpu
-# Model size: nano (default, works everywhere) | turbo (bigger, higher
-# fidelity; needs more RAM/VRAM). turbo falls back to nano on load failure.
-# Ack-bake (tts-gen.py) reads TTS_MODEL from the shell environment.
+# Model size (local mode only): nano (default, works everywhere) | turbo
+# (bigger, higher fidelity; needs more RAM/VRAM). turbo falls back to nano
+# on load failure. Ack-bake (tts-gen.py) reads TTS_MODEL from the shell env.
 Environment=TTS_MODEL=nano
+# Backend: local (default — this process loads Chatterbox itself) or
+# remote — Chatterbox runs in a container / on another box speaking
+# GET /health + POST /tts {"text"} -> WAV (see README "Remote backend").
+# Remote mode needs no torch here, and the idle self-exit is disabled
+# automatically since the process holds no model to free.
+#Environment=TTS_BACKEND=remote
+#Environment=TTS_REMOTE_URL=http://127.0.0.1:5000
 # If a client connects and the daemon is mid model-load, give it time.
 TimeoutStartSec=120
 TimeoutStopSec=15

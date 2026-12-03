@@ -19,6 +19,14 @@ Lifecycle:
 Playback: uses `aplay` (the user-confirmed working path) with XDG_RUNTIME_DIR
 forced into the environment — that var is what was missing when pi spawned
 child processes, which silently killed every previous spoken line.
+
+Backends (TTS_BACKEND):
+  - local (default): this process loads Chatterbox itself (TTS_DEVICE/TTS_MODEL)
+  - remote / docker: Chatterbox runs in a container or on another machine and
+    speaks GET {TTS_REMOTE_URL}/health + POST {TTS_REMOTE_URL}/tts {"text"} ->
+    WAV. This process is just a relay+player (no torch needed here), and the
+    idle self-exit is disabled — the process holds no model to free. What
+    hardware hosts the container is not this daemon's concern.
 """
 
 import os
@@ -36,7 +44,8 @@ os.environ.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
 
 import numpy as np
 import soundfile as sf
-from chatterbox.tts_turbo import ChatterboxTurboTTS
+# NOTE: Chatterbox is imported lazily in local mode only — remote mode needs
+# no torch/chatterbox at all, just numpy+soundfile and the HTTP server.
 
 HOME = os.path.expanduser("~")
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -46,6 +55,14 @@ LOG = os.path.join(HOME, ".pi", "agent", "pi-tts", "tts.log")
 IDLE_TIMEOUT = int(os.environ.get("TTS_DAEMON_IDLE", "300"))  # seconds
 DEVICE = os.environ.get("TTS_DEVICE", "cpu").strip().lower()  # cpu | cuda | auto
 MODEL = os.environ.get("TTS_MODEL", "nano").strip().lower()  # nano | turbo
+# Backend: local (default — this process loads Chatterbox itself) or
+# remote/docker — Chatterbox runs in a container or on another machine and
+# this process is just a relay+player. "docker"/"container" are accepted
+# aliases so the mode name matches how the box is actually set up.
+BACKEND = os.environ.get("TTS_BACKEND", "local").strip().lower()
+if BACKEND in ("docker", "container"):
+    BACKEND = "remote"
+REMOTE_URL = os.environ.get("TTS_REMOTE_URL", "http://127.0.0.1:5000").rstrip("/")
 QUIT = "__quit__"
 
 
@@ -235,18 +252,48 @@ def main() -> int:
         os.unlink(SOCK)
 
     log(f"loading model (idle_timeout={IDLE_TIMEOUT}s) ...")
-    dev = resolve_device(DEVICE)
-    nano = MODEL != "turbo"
-    log(f"using device={dev}, model={'turbo' if not nano else 'nano'}")
-    try:
-        model = ChatterboxTurboTTS.from_pretrained(device=dev, nano=nano)
-    except Exception as e:
-        if nano:
-            raise
-        # turbo is opt-in; if it can't load here (OOM, VRAM), stay alive on nano
-        log(f"turbo model failed to load ({e!r}); falling back to nano")
-        model = ChatterboxTurboTTS.from_pretrained(device=dev, nano=True)
-    log(f"model ready, sr={model.sr}")
+    if BACKEND == "local":
+        from chatterbox.tts_turbo import ChatterboxTurboTTS
+        dev = resolve_device(DEVICE)
+        nano = MODEL != "turbo"
+        log(f"using device={dev}, model={'turbo' if not nano else 'nano'}")
+        try:
+            model = ChatterboxTurboTTS.from_pretrained(device=dev, nano=nano)
+        except Exception as e:
+            if nano:
+                raise
+            # turbo is opt-in; if it can't load here (OOM, VRAM), stay alive on nano
+            log(f"turbo model failed to load ({e!r}); falling back to nano")
+            model = ChatterboxTurboTTS.from_pretrained(device=dev, nano=True)
+        log(f"model ready, sr={model.sr}")
+
+        def gen_chunk(text):
+            wav = model.generate(
+                text=text,
+                audio_prompt_path=REF,
+                norm_loudness=False,
+            )
+            arr = wav.squeeze(0).numpy() if wav.dim() > 1 else wav.numpy()
+            return arr.astype(np.float32), model.sr
+    else:
+        # Remote backend: Chatterbox lives somewhere else (container, GPU box,
+        # wherever) and speaks GET /health + POST /tts -> WAV. What hardware
+        # hosts it is not this daemon's concern.
+        import tts_remote
+        log(f"remote backend: {REMOTE_URL} (idle self-exit disabled — this "
+            f"process holds no model, nothing to free)")
+        try:
+            info = tts_remote.health(REMOTE_URL)
+        except Exception as e:
+            log(f"remote backend unreachable at {REMOTE_URL}: {e!r} — start "
+                f"the container, then restart this daemon")
+            print(f"tts-daemon: remote backend unreachable at {REMOTE_URL}: {e}",
+                  file=sys.stderr)
+            sys.exit(1)
+        log(f"remote ok: {info}")
+
+        def gen_chunk(text, _remote=tts_remote):
+            return _remote.generate(REMOTE_URL, text)
 
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     srv.bind(SOCK)
@@ -257,7 +304,11 @@ def main() -> int:
     last_activity = time.time()
     try:
         while True:
-            if time.time() - last_activity > IDLE_TIMEOUT:
+            if time.time() - last_activity > IDLE_TIMEOUT and BACKEND != "remote":
+                # Remote mode never self-exits: the process holds no model in
+                # RAM, so there is nothing for the timeout to free, and dying
+                # would only churn a process whose whole job is to front the
+                # long-lived container.
                 log("idle timeout, exiting to free RAM")
                 break
             try:
@@ -331,12 +382,7 @@ def main() -> int:
                 pending = []
                 for i, ch in enumerate(chunks):
                     gen0 = time.time()
-                    wav = model.generate(
-                        text=ch,
-                        audio_prompt_path=REF,
-                        norm_loudness=False,
-                    )
-                    arr = wav.squeeze(0).numpy() if wav.dim() > 1 else wav.numpy()
+                    arr, sr_chunk = gen_chunk(ch)
                     gen_s = time.time() - gen0
 
                     # order guard: finish everything before touching the speakers
@@ -344,7 +390,7 @@ def main() -> int:
                         drain(pending)
                         pending = []
 
-                    p, path, secs = play_async(arr, model.sr)
+                    p, path, secs = play_async(arr, sr_chunk)
                     log(f"chunk {i+1}/{len(chunks)}: gen {gen_s:.1f}s, "
                         f"audio {secs:.1f}s ({len(ch)} chars)")
                     pending.append([p, path, secs, time.time()])
