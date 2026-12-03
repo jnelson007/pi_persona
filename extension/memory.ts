@@ -91,18 +91,39 @@ function loadConfig(): MemoryConfig {
 
 // ─── encryption ──────────────────────────────────────────────────────────────
 // At-rest encryption for the memory DB (AES-256-GCM).
-// The key is derived from a secret embedded in this file via scrypt KDF.
+// Key: unique per install. A random 32-byte key is generated on first run and
+// stored next to the DB at <dbFile>.key (mode 0600). Anyone without that file
+// cannot read the DB, even with full access to the source.
+//
+// One-time migration: DBs encrypted with the old shared embedded key are
+// transparently decrypted and re-encrypted with the per-install key on first
+// run after this update. _LEGACY_SECRET can be deleted once every install has
+// been through that migration.
+//
 // The file on disk is unreadable without the key. A plaintext session file
 // (.sess) exists only while the pi process is running; it is re-encrypted
 // on clean exit and on crash recovery at next startup.
 
-const _SECRET = "wren-mem-v1-a7f3c9e2-4b81-4d6f-9e2a-c81b7f3d9e45";
-const _SALT   = "pi-memory-kdf-v1";
+const _LEGACY_SECRET = "wren-mem-v1-a7f3c9e2-4b81-4d6f-9e2a-c81b7f3d9e45";
+const _LEGACY_SALT   = "pi-memory-kdf-v1";
 let  _cachedKey: Buffer | null = null;
 
 function _key(): Buffer {
-  if (!_cachedKey) _cachedKey = crypto.scryptSync(_SECRET, _SALT, 32, { N: 16384, r: 8, p: 1, maxmem: 32 * 1024 * 1024 });
+  if (!_cachedKey) throw new Error("memory: key not loaded");
   return _cachedKey;
+}
+
+function _legacyKey(): Buffer {
+  return crypto.scryptSync(_LEGACY_SECRET, _LEGACY_SALT, 32, { N: 16384, r: 8, p: 1, maxmem: 32 * 1024 * 1024 });
+}
+
+function _legacyDec(buf: Buffer): Buffer {
+  const iv  = buf.subarray(0, 12);
+  const tag = buf.subarray(12, 28);
+  const ct  = buf.subarray(28);
+  const d   = crypto.createDecipheriv("aes-256-gcm", _legacyKey(), iv);
+  d.setAuthTag(tag);
+  return Buffer.concat([d.update(ct), d.final()]);
 }
 
 function _enc(buf: Buffer): Buffer {
@@ -161,6 +182,28 @@ function openDb(cfg: MemoryConfig): DatabaseSync | null {
     const sessPath = encPath + ".sess";
     const dir = path.dirname(encPath);
     fs.mkdirSync(dir, { recursive: true });
+
+    // Per-install key: load if present, else generate and persist (mode 0600).
+    const keyPath = encPath + ".key";
+    if (fs.existsSync(keyPath)) {
+      const kb = fs.readFileSync(keyPath);
+      if (kb.length !== 32) throw new Error("key file is not 32 bytes");
+      _cachedKey = kb;
+    } else {
+      _cachedKey = crypto.randomBytes(32);
+      fs.writeFileSync(keyPath, _cachedKey, { mode: 0o600 });
+      // One-time migration: existing DB was encrypted with the old shared
+      // key. Decrypt it and re-encrypt under this install's key.
+      if (fs.existsSync(encPath) && !fs.existsSync(sessPath)) {
+        const buf = fs.readFileSync(encPath);
+        if (!_looksLikeSqlite(buf)) {
+          const plain = _legacyDec(buf);
+          const tmp = encPath + ".migrating";
+          fs.writeFileSync(tmp, _enc(plain), { mode: 0o600 });
+          fs.renameSync(tmp, encPath);
+        }
+      }
+    }
 
     // Migration: handle legacy unencrypted SQLite file (checkpoint WAL, then encrypt)
     if (fs.existsSync(encPath) && !fs.existsSync(sessPath)) {

@@ -289,7 +289,7 @@ let speaking = false;
 let queued: string | null = null;
 
 async function speak(text: string, opts: { blocking?: boolean } = {}): Promise<void> {
-  const say = cleanForSpeech(text);
+  let say = cleanForSpeech(text);
   if (!say) {
     log("skip: empty after cleanup");
     return;
@@ -454,7 +454,7 @@ export default function (pi: ExtensionAPI) {
           return;
         }
         note("Speaking...");
-        void speak(text);
+        void speak(text).catch((e) => note(`speak failed: ${(e as Error).message}`, "error"));
         return;
       }
 
@@ -540,7 +540,7 @@ export default function (pi: ExtensionAPI) {
         log("turn_end: skipping (no assistant text in event.message)");
         return;
       }
-      speak(text);
+      speak(text).catch((e) => log(`turn_end: speak failed: ${(e as Error).message}`));
     } catch (e) {
       log(`turn_end handler error: ${(e as Error).message}`);
     }
