@@ -21,6 +21,9 @@ sample, talk. Nothing about your voice leaves the machine.
 - **Longterm memory (optional)** — a SQLite-backed memory core that survives
   restarts, so your agent remembers your name, your projects, and your
   decisions. Pure TypeScript, zero dependencies, opt-in with `--memory`.
+- **`ask-gemini` — confer with another AI** — a tiny CLI that lets your agent
+  ask Gemini a question and get an answer, single-shot or multi-turn
+  sessions. The agent-to-agent second opinion, without scraping anything.
 - **Auto-exit on idle** and a systemd user unit. Installs idempotently.
 
 ## Two ways to use it
@@ -132,6 +135,28 @@ rm ~/.pi/agent/memory/data/memory.db*   # total amnesia
 A config file at `~/.pi/agent/memory/config.json` can tune it
 (`enabled`, `recallLimit`, `autoInject`, paths). No config needed — the
 built-in defaults match what you see here.
+
+## Confer with Gemini (ask-gemini)
+
+`tools/ask-gemini.py` lets the agent ask another AI a question and get an
+answer — single-shot, or a multi-turn session the model remembers.
+
+    ask-gemini "is this design sane?"                          # one shot
+    ask-gemini --session design "..."                         # start a thread
+    ask-gemini --session design "..."                         # keep going
+    ask-gemini --session design --reset "..."                 # drop & restart
+    echo "..." | ask-gemini --session design                  # stdin
+
+The key lives in `~/gemini_api_key` (600 perms — plain text, not the RTF you
+get from AI Studio). Model defaults to `gemini-3.5-flash-lite`; override per
+run with `--model`, or permanently with `GEMINI_MODEL`. Transient 503/429
+responses are retried with backoff. Sessions are JSON files under
+`~/.pi/agent/gemini/`.
+
+This is the agent-to-agent second opinion: when the agent is mid-thought on
+a hard problem, it pings Gemini, reads the answer, and carries on — no
+human in the loop required, and nothing to install on the agent side
+(standard library + one API call).
 
 ## Environment overrides
 
