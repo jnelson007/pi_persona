@@ -16,13 +16,26 @@
  *     "recallLimit": 25,             // how many memories to inject
  *     "personaAware": true,          // prefer memories tagged with the active /persona
  *     "personaStateFile": "~/.pi/agent/pi-tts/current.json", // where persona mode lives
- *     "hideTools": true              // true: remember/recall/forget render invisibly in TUI
+ *     "hideTools": true,             // true: memory tools render invisibly in TUI
+ *     "scratchEnabled": true,        // short-term scratch layer (auto-snapshot + scratch tool)
+ *     "scratchTtlHours": 48,         // scratch notes auto-expire after this
+ *     "scratchMaxChars": 1500        // per-note cap for auto-snapshots
  *   }
+ *
+ * Short-term memory (scratch layer):
+ *   An auto-snapshot of the assistant's last message is written at every
+ *   turn end, so a crash or restart never loses more than one turn of
+ *   context. The agent can also write explicit scratch notes via the
+ *   scratch tool. Notes expire after scratchTtlHours. Active notes are
+ *   injected at session start so the agent wakes up knowing what it was
+ *   mid-way through. Nothing here is a memory: promote to longterm with
+ *   the remember tool when a note is worth keeping.
  *
  * Tools (LLM-callable):
  *   remember  — store a memory (text, kind, persona, tags)
  *   recall    — search memories (query, persona, kind, limit)
  *   forget    — delete a memory (by id or exact text)
+ *   scratch   — write/clear short-term scratch notes (auto-expire)
  *
  * Commands:
  *   /memory                     — stats + 10 most recent
@@ -53,6 +66,9 @@ interface MemoryConfig {
   personaAware: boolean;
   personaStateFile: string;
   hideTools: boolean;
+  scratchEnabled: boolean;
+  scratchTtlHours: number;
+  scratchMaxChars: number;
 }
 
 const DEFAULTS: MemoryConfig = {
@@ -66,6 +82,9 @@ const DEFAULTS: MemoryConfig = {
   personaAware: true,
   personaStateFile: "~/.pi/agent/pi-tts/current.json",
   hideTools: true,
+  scratchEnabled: true,
+  scratchTtlHours: 48,
+  scratchMaxChars: 1500,
 };
 
 function expand(p: string): string {
@@ -252,6 +271,13 @@ function openDb(cfg: MemoryConfig): DatabaseSync | null {
       );
       CREATE INDEX IF NOT EXISTS idx_memories_ts ON memories(ts);
       CREATE INDEX IF NOT EXISTS idx_memories_persona ON memories(persona);
+      CREATE TABLE IF NOT EXISTS scratch (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        ts TEXT NOT NULL,
+        source TEXT NOT NULL DEFAULT 'auto',
+        text TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_scratch_ts ON scratch(ts);
     `);
     let hasFts = false;
     try {
@@ -376,6 +402,76 @@ function stats(): { total: number; kinds: Record<string, number>; last: string |
   return { total, kinds, last };
 }
 
+// ─── short-term scratch layer ────────────────────────────────────────────────
+
+function scratchTtlMs(cfg: MemoryConfig): number {
+  return Math.max(1, cfg.scratchTtlHours) * 3600_000;
+}
+
+function pruneScratch(d: DatabaseSync, cfg: MemoryConfig): void {
+  const cutoff = new Date(Date.now() - scratchTtlMs(cfg)).toISOString();
+  try {
+    d.prepare("DELETE FROM scratch WHERE ts < ?").run(cutoff);
+    // Bound growth even for very active agents: keep the newest 200 rows.
+    d.prepare("DELETE FROM scratch WHERE id NOT IN (SELECT id FROM scratch ORDER BY id DESC LIMIT 200)").run();
+  } catch (e) {
+    log(cfg, `pruneScratch error: ${(e as Error).message}`);
+  }
+}
+
+function scratchWrite(text: string, source: "auto" | "note" = "auto"): number | null {
+  const cfg = loadConfig();
+  if (!cfg.enabled || !cfg.scratchEnabled) return null;
+  const d = openDb(cfg);
+  if (!d) return null;
+  try {
+    pruneScratch(d, cfg);
+    const t = text.trim();
+    // Dedupe consecutive identical auto-snapshots (keeps the log readable).
+    if (source === "auto") {
+      const last = d.prepare("SELECT text FROM scratch WHERE source = 'auto' ORDER BY id DESC LIMIT 1").get() as any;
+      if (last && last.text === t) return null;
+    }
+    const ts = new Date().toISOString();
+    const res = d.prepare("INSERT INTO scratch (ts, source, text) VALUES (?, ?, ?)").run(ts, source, t);
+    const id = Number(res.lastInsertRowid);
+    log(cfg, `scratch: id=${id} source=${source} chars=${t.length}`);
+    return id;
+  } catch (e) {
+    log(cfg, `scratchWrite error: ${(e as Error).message}`);
+    return null;
+  }
+}
+
+function scratchClear(): number {
+  const cfg = loadConfig();
+  const d = openDb(cfg);
+  if (!d) return 0;
+  try {
+    const n = (d.prepare("DELETE FROM scratch").run().changes as any) as number;
+    log(cfg, `scratchClear: deleted ${n} row(s)`);
+    return n;
+  } catch (e) {
+    log(cfg, `scratchClear error: ${(e as Error).message}`);
+    return 0;
+  }
+}
+
+function scratchActive(): { id: number; ts: string; source: string; text: string }[] {
+  const cfg = loadConfig();
+  const d = openDb(cfg);
+  if (!d) return [];
+  try {
+    const cutoff = new Date(Date.now() - scratchTtlMs(cfg)).toISOString();
+    return d
+      .prepare("SELECT * FROM scratch WHERE ts >= ? ORDER BY ts ASC, id ASC")
+      .all(cutoff) as { id: number; ts: string; source: string; text: string }[];
+  } catch (e) {
+    log(cfg, `scratchActive error: ${(e as Error).message}`);
+    return [];
+  }
+}
+
 // ─── persona bridge ──────────────────────────────────────────────────────────
 
 function activePersona(cfg: MemoryConfig): string | null {
@@ -406,6 +502,23 @@ function formatMemoryCore(cfg: MemoryConfig): string {
   }
   lines.push("");
   lines.push("Use the remember tool to store new durable facts (names, decisions, preferences, project state). Use recall to search memory. Use forget to remove wrong entries.");
+  return lines.join("\n");
+}
+
+// ─── short-term scratch (session-start injection) ────────────────────────────
+
+function formatScratchCore(cfg: MemoryConfig): string {
+  const rows = scratchActive();
+  if (rows.length === 0) return "";
+  const lines: string[] = [];
+  lines.push(`SHORT-TERM MEMORY (scratch) — active, auto-expires in ${cfg.scratchTtlHours}h. This is work-in-progress, not longterm memory. Continue from it if it is relevant; promote anything worth keeping with the remember tool; drop stale items with the scratch tool (clear).`);
+  for (const s of rows) {
+    const cap = cfg.scratchMaxChars;
+    const body = s.text.length > cap ? s.text.slice(0, cap) + "…" : s.text;
+    lines.push(`- [${s.source}] (${s.ts.slice(0, 16).replace("T", " ")}) ${body}`);
+  }
+  lines.push("");
+  lines.push("Use the scratch tool to write work-in-progress notes. Anything worth keeping long-term: call remember.");
   return lines.join("\n");
 }
 
@@ -458,13 +571,42 @@ export default function (pi: ExtensionAPI) {
     const cfg = loadConfig();
     if (!cfg.enabled || !cfg.autoInject) return;
     try {
+      const parts: string[] = [];
       const core = formatMemoryCore(cfg);
-      if (core) {
-        log(cfg, `before_agent_start: injected ${core.split("\n").length} lines of memory core`);
-        return { systemPrompt: `${event.systemPrompt}\n\n${core}` };
+      if (core) parts.push(core);
+      if (cfg.scratchEnabled) {
+        const scratch = formatScratchCore(cfg);
+        if (scratch) parts.push(scratch);
+      }
+      if (parts.length > 0) {
+        log(cfg, `before_agent_start: injected ${parts.join("\n").split("\n").length} lines of memory core`);
+        return { systemPrompt: `${event.systemPrompt}\n\n${parts.join("\n\n")}` };
       }
     } catch (e) {
       log(cfg, `before_agent_start error: ${(e as Error).message}`);
+    }
+  });
+
+  // auto-snapshot at every turn end: a crash or restart loses at most one turn
+  pi.on("turn_end", async (event: any) => {
+    const cfg = loadConfig();
+    if (!cfg.enabled || !cfg.scratchEnabled) return;
+    try {
+      const msg = event?.message;
+      if (!msg || msg.role !== "assistant") return;
+      const content = msg.content;
+      let text = "";
+      if (typeof content === "string") text = content;
+      else if (Array.isArray(content)) {
+        text = content.filter((b: any) => b?.type === "text" && typeof b.text === "string")
+          .map((b: any) => b.text).join("\n");
+      }
+      text = text.trim();
+      if (text.length < 20) return; // skip trivially short turns
+      if (text.length > cfg.scratchMaxChars) text = text.slice(0, cfg.scratchMaxChars) + "…";
+      scratchWrite(text, "auto");
+    } catch (e) {
+      log(cfg, `turn_end scratch error: ${(e as Error).message}`);
     }
   });
 
@@ -551,9 +693,46 @@ export default function (pi: ExtensionAPI) {
     }
   );
 
+  // ── tool: scratch ──
+  pi.registerTool(
+    {
+      name: "scratch",
+      label: "Scratch",
+      description: "Short-term scratchpad for work-in-progress. Write a note with text (auto-expires in 48h, not longterm memory). Pass clear: true to wipe the scratchpad. Call with no args to list active notes. For anything worth keeping permanently, use the remember tool instead.",
+      parameters: Type.Object({
+        text: Type.Optional(Type.String({ description: "Note to write. Should be self-contained: what is in progress, what is done, what is left." })),
+        clear: Type.Optional(Type.Boolean({ description: "Set true to delete all scratch notes." })),
+      }),
+      ...makeMemoryRenderers("scratch", (a) => (a?.clear ? "(clear)" : String(a?.text ?? "").slice(0, 60))),
+      async execute(_id: string, params: { text?: string; clear?: boolean }) {
+      try {
+        const cfg = loadConfig();
+        if (!cfg.enabled || !cfg.scratchEnabled) {
+          return { content: [{ type: "text", text: "Scratch layer is disabled by config." }], details: {} };
+        }
+        if (params.clear) {
+          const n = scratchClear();
+          return { content: [{ type: "text", text: `Cleared ${n} scratch note(s).` }], details: { cleared: n } };
+        }
+        if (params.text && params.text.trim()) {
+          const id = scratchWrite(params.text.trim(), "note");
+          if (id == null) return { content: [{ type: "text", text: "scratch write failed (db unavailable or disabled)." }], details: {} };
+          return { content: [{ type: "text", text: `Wrote scratch note #${id} (expires in ${cfg.scratchTtlHours}h).` }], details: { id } };
+        }
+        const rows = scratchActive();
+        if (rows.length === 0) return { content: [{ type: "text", text: "Scratchpad is empty." }], details: {} };
+        const text = rows.map((r) => `#${r.id}  [${r.source}]  ${r.ts.slice(0, 16).replace("T", " ")}  ${r.text}`).join("\n");
+        return { content: [{ type: "text", text }], details: { count: rows.length } };
+      } catch (e) {
+        return { content: [{ type: "text", text: `scratch failed: ${(e as Error).message}` }], details: {} };
+      }
+      }
+    }
+  );
+
   // ── /memory command ──
   pi.registerCommand("memory", {
-    description: "/memory — stats + recent | /memory <query> search | /memory forget <id> | /memory forget text <text> | /memory debug [on|off]",
+    description: "/memory — stats + recent | /memory <query> search | /memory forget <id> | /memory forget text <text> | /memory scratch [clear] | /memory debug [on|off]",
 
     handler: async (args, ctx: ExtensionContext) => {
       const cfg = loadConfig();
@@ -582,9 +761,17 @@ export default function (pi: ExtensionAPI) {
           note(ctx, "Memory flushed and encrypted at rest.");
           return;
         }
-        if (a) {
-          const rows = recall(a, 10, activePersona(cfg), null);
-          note(ctx, rowsToText(rows));
+        if (a === "scratch" || a.startsWith("scratch ")) {
+          const rest = a.slice(8).trim();
+          if (rest === "clear") {
+            const n = scratchClear();
+            note(ctx, `Cleared ${n} scratch note(s).`);
+          } else {
+            const rows = scratchActive();
+            note(ctx, rows.length
+              ? rows.map((r) => `#${r.id}  [${r.source}]  ${r.ts.slice(0, 16).replace("T", " ")}  ${r.text}`).join("\n")
+              : "Scratchpad is empty.");
+          }
           return;
         }
         if (a === "debug" || a.startsWith("debug ")) {
@@ -593,6 +780,11 @@ export default function (pi: ExtensionAPI) {
           const next = on ? true : off ? false : !loadConfig().hideTools;
           saveConfig({ hideTools: next });
           note(ctx, `memory tool visibility debug: ${next ? "on (tools show as memory|... rows)" : "off (tools invisible)"}`);
+          return;
+        }
+        if (a) {
+          const rows = recall(a, 10, activePersona(cfg), null);
+          note(ctx, rowsToText(rows));
           return;
         }
         const s = stats();

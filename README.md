@@ -115,6 +115,15 @@ Pass `--memory` to `install.sh` and the agent gets a persistent memory core:
   `~/.pi/agent/memory/data/memory.db`. Inspect it, copy it, delete it. No
   server, no sync, nothing leaves the machine.
 
+**Short-term scratch layer** (on by default): a crash or restart never loses
+more than one turn of context. An auto-snapshot of the last assistant message
+is written at every turn end, and the agent can also write explicit scratch
+notes with the `scratch` tool. Notes auto-expire after `scratchTtlHours`
+(default 48h) and are injected at session start, so the agent wakes up knowing
+what it was mid-way through. Scratch is not longterm memory — promote anything
+worth keeping with `remember`. Disable with `"scratchEnabled": false` in the
+config.
+
 ```
 sqlite3 ~/.pi/agent/memory/data/memory.db 'select * from memories;'
 rm ~/.pi/agent/memory/data/memory.db*   # total amnesia
