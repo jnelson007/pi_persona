@@ -1,26 +1,21 @@
 #!/usr/bin/env python3
-"""ask-gemini — confer with Google Gemini (the "ask another AI" tool).
+"""confer — the Conferance: ask another AI a question, get an answer.
 
-Reads the key from ~/gemini_api_key (600 perms; the .rtf from AI Studio
-has been retired in favor of this). Single-shot and multi-turn:
+Provider-agnostic by name; Google Gemini is the first (and only) provider
+for now. The CLI, session store, and retry logic are shared; each provider
+contributes a small block (key file, endpoint, request/response shape).
+OpenAI / Anthropic / others are the intended extension, not a rewrite.
 
-  ask-gemini "what does this design imply?"
-      one question, print the answer, nothing stored
+Usage (stdin accepted in place of the quoted prompt):
 
-  ask-gemini --session design "what does this design imply?"
-      multi-turn: turns are appended to ~/.pi/agent/gemini/design.json
-      and the full history is resent each time, so the model remembers
-      the thread. `--reset` drops the session and starts fresh.
+  confer "what does this design imply?"           one shot, nothing stored
+  confer --session design "..."                  start a thread
+  confer --session design "..."                  keep going (model remembers)
+  confer --session design --reset "..."          drop the thread & restart
+  confer --model gemini-3.5-flash "..."          override the model
 
-  ask-gemini --model gemini-3.5-flash "..."
-      override the model (default: gemini-3.5-flash-lite)
-
-Stdin works in place of the quoted prompt:  echo "..." | ask-gemini --session x
-
-Why this shape: Wren confers with Gemini the same way the TTS stack talks
-to a backend — a small client, one contract (generateContent), and a file
-per conversation. Nothing here is Brave-style scraping; this is the
-durable version of the capability.
+Sessions are JSON files under ~/.pi/agent/confer/NAME.json; the full
+history is resent each turn, so the model remembers the thread.
 """
 import json
 import os
@@ -29,12 +24,17 @@ import time
 import urllib.request
 import urllib.error
 
-HOME = os.path.expanduser("~")
-KEY = os.path.join(HOME, "gemini_api_key")
-SESSION_DIR = os.path.join(HOME, ".pi", "agent", "gemini")
+# --- provider: gemini (first of many; add a sibling block per provider) ---
+# A new provider = its own KEY file, endpoint, DEFAULT_MODEL, and the
+# request/response shapes below. Everything above and below that (CLI,
+# sessions, retries, the "confer:" prefix) is shared and provider-neutral.
+PROVIDER = "gemini"
+KEY = os.path.expanduser("~/gemini_api_key")
+SESSION_DIR = os.path.join(os.path.expanduser("~"), ".pi", "agent", "confer")
 DEFAULT_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
 API = "https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent"
 TIMEOUT = 120
+# ---------------------------------------------------------------------------
 
 
 def load_key() -> str:
@@ -42,12 +42,12 @@ def load_key() -> str:
         with open(KEY) as f:
             return f.read().strip()
     except OSError as e:
-        sys.exit(f"ask-gemini: cannot read key file {KEY}: {e}")
+        sys.exit(f"confer: cannot read key file {KEY}: {e}")
 
 
 def session_path(name: str) -> str:
     if not all(c.isalnum() or c in "-_" for c in name):
-        sys.exit(f"ask-gemini: bad session name {name!r}")
+        sys.exit(f"confer: bad session name {name!r}")
     return os.path.join(SESSION_DIR, name + ".json")
 
 
@@ -60,21 +60,21 @@ def main() -> int:
         flag = argv.pop(0)
         if flag == "--session":
             if not argv:
-                sys.exit("ask-gemini: --session needs a name")
+                sys.exit("confer: --session needs a name")
             session = argv.pop(0)
         elif flag == "--reset":
             reset = True
         elif flag == "--model":
             if not argv:
-                sys.exit("ask-gemini: --model needs a name")
+                sys.exit("confer: --model needs a name")
             model = argv.pop(0)
         else:
-            sys.exit(f"ask-gemini: unknown flag {flag}")
+            sys.exit(f"confer: unknown flag {flag}")
     prompt = " ".join(a for a in argv if a).strip() if argv else ""
     if not sys.stdin.isatty() and not prompt:
         prompt = sys.stdin.read().strip()
     if not prompt:
-        sys.exit("usage: ask-gemini [--session NAME] [--model M] \"prompt\"   (or pipe stdin)")
+        sys.exit("usage: confer [--session NAME] [--model M] \"prompt\"   (or pipe stdin)")
 
     key = load_key()
     os.makedirs(SESSION_DIR, exist_ok=True)
@@ -108,17 +108,17 @@ def main() -> int:
             if e.code in (429, 503) and attempt < 3:
                 time.sleep(5 * (2 ** attempt))
                 continue
-            sys.exit(f"ask-gemini: API error {e.code}: {e.read()[:400]!r}")
+            sys.exit(f"confer: API error {e.code}: {e.read()[:400]!r}")
         except urllib.error.URLError as e:
             if attempt < 3:
                 time.sleep(5 * (2 ** attempt))
                 continue
-            sys.exit(f"ask-gemini: network error: {e}")
+            sys.exit(f"confer: network error: {e}")
 
     try:
         text = out["candidates"][0]["content"]["parts"][0]["text"].strip()
     except (KeyError, IndexError):
-        sys.exit(f"ask-gemini: unexpected response shape: {out!r:.400}")
+        sys.exit(f"confer: unexpected response shape: {out!r:.400}")
 
     if session:
         history.append({"role": "model", "parts": [{"text": text}]})
