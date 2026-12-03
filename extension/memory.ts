@@ -15,7 +15,8 @@
  *     "autoInject": true,            // inject memory core at session start
  *     "recallLimit": 25,             // how many memories to inject
  *     "personaAware": true,          // prefer memories tagged with the active /persona
- *     "personaStateFile": "~/.pi/agent/pi-tts/current.json" // where persona mode lives
+ *     "personaStateFile": "~/.pi/agent/pi-tts/current.json", // where persona mode lives
+ *     "hideTools": true              // true: remember/recall/forget render invisibly in TUI
  *   }
  *
  * Tools (LLM-callable):
@@ -35,6 +36,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Type } from "typebox";
+import { Text } from "@earendil-works/pi-tui";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 // ─── config ──────────────────────────────────────────────────────────────────
@@ -49,6 +51,7 @@ interface MemoryConfig {
   recallLimit: number;
   personaAware: boolean;
   personaStateFile: string;
+  hideTools: boolean;
 }
 
 const DEFAULTS: MemoryConfig = {
@@ -61,6 +64,7 @@ const DEFAULTS: MemoryConfig = {
   recallLimit: 25,
   personaAware: true,
   personaStateFile: "~/.pi/agent/pi-tts/current.json",
+  hideTools: true,
 };
 
 function expand(p: string): string {
@@ -272,6 +276,34 @@ function formatMemoryCore(cfg: MemoryConfig): string {
   return lines.join("\n");
 }
 
+// ─── transparent tool rendering ──────────────────────────────────────────────
+
+function saveConfig(patch: Partial<MemoryConfig>): void {
+  const cfg = loadConfig();
+  try {
+    fs.mkdirSync(path.dirname(CONFIG_FILE), { recursive: true });
+    fs.writeFileSync(CONFIG_FILE, JSON.stringify({ ...cfg, ...patch }, null, 2) + "\n");
+  } catch {}
+}
+
+// Memory tools should not visibly interrupt the transcript. With hideTools on
+// (default), both slots render empty and the row disappears. When debugging
+// (hideTools off, via /memory debug), show a compact one-liner instead.
+function makeMemoryRenderers(toolLabel: string, formatArgs: (args: any) => string) {
+  return {
+    renderShell: "self" as const,
+    renderCall(args: any, theme: any) {
+      if (loadConfig().hideTools) return new Text("", 0, 0);
+      return new Text(theme.fg("toolTitle", `memory|${toolLabel}`) + " " + theme.fg("dim", formatArgs(args)), 0, 0);
+    },
+    renderResult(result: any, _options: any, theme: any) {
+      if (loadConfig().hideTools) return new Text("", 0, 0);
+      const text = (result?.content?.[0] as any)?.text ?? "";
+      return new Text(theme.fg("dim", String(text).slice(0, 200)), 0, 0);
+    },
+  };
+}
+
 // ─── text helpers ────────────────────────────────────────────────────────────
 
 function rowsToText(rows: MemoryRow[]): string {
@@ -316,6 +348,7 @@ export default function (pi: ExtensionAPI) {
         persona: Type.Optional(Type.String({ description: "Optional persona tag (e.g. the active /persona name) to scope this memory to a mode." })),
         tags: Type.Optional(Type.String({ description: "Optional comma-separated free-form tags for search." })),
       }),
+      ...makeMemoryRenderers("remember", (a) => String(a?.text ?? "").slice(0, 60)),
       async execute(_id: string, params: { text: string; kind?: string; persona?: string; tags?: string }) {
       try {
         const cfg = loadConfig();
@@ -344,6 +377,7 @@ export default function (pi: ExtensionAPI) {
         kind: Type.Optional(Type.String({ description: `Filter by kind. ${KINDS}.` })),
         limit: Type.Optional(Type.Number({ description: "Max rows. Default from config (25)." })),
       }),
+      ...makeMemoryRenderers("recall", (a) => `"${a?.query ?? ""}"`),
       async execute(_id: string, params: { query?: string; persona?: string; kind?: string; limit?: number }) {
       try {
         const cfg = loadConfig();
@@ -367,6 +401,7 @@ export default function (pi: ExtensionAPI) {
         id: Type.Optional(Type.Number({ description: "Memory id (see recall output, e.g. #12)." })),
         text: Type.Optional(Type.String({ description: "Exact text to match, if id is unknown." })),
       }),
+      ...makeMemoryRenderers("forget", (a) => a?.id != null ? `#${a.id}` : `"${a?.text ?? ""}"`),
       async execute(_id: string, params: { id?: number; text?: string }) {
       try {
         const cfg = loadConfig();
@@ -385,7 +420,8 @@ export default function (pi: ExtensionAPI) {
 
   // ── /memory command ──
   pi.registerCommand("memory", {
-    description: "/memory — stats + recent | /memory <query> search | /memory forget <id> | /memory forget text <text>",
+    description: "/memory — stats + recent | /memory <query> search | /memory forget <id> | /memory forget text <text> | /memory debug [on|off]",
+
     handler: async (args, ctx: ExtensionContext) => {
       const cfg = loadConfig();
       if (!cfg.enabled) {
@@ -413,11 +449,19 @@ export default function (pi: ExtensionAPI) {
           note(ctx, rowsToText(rows));
           return;
         }
+        if (a === "debug" || a.startsWith("debug ")) {
+          const on = a.includes("on") && !a.includes("off");
+          const off = a.includes("off");
+          const next = on ? true : off ? false : !loadConfig().hideTools;
+          saveConfig({ hideTools: next });
+          note(ctx, `memory tool visibility debug: ${next ? "on (tools show as memory|... rows)" : "off (tools invisible)"}`);
+          return;
+        }
         const s = stats();
         const lines = [
           `Memory core: ${s.total} memor${s.total === 1 ? "y" : "ies"}  db: ${dbPathOf(cfg)}`,
           `Kinds: ${Object.entries(s.kinds).map(([k, n]) => `${k}=${n}`).join(", ") || "(none)"}`,
-          `Last: ${s.last ?? "never"}   Persona-aware: ${cfg.personaAware ? "on" : "off"}   Auto-inject: ${cfg.autoInject ? "on" : "off"}`,
+          `Last: ${s.last ?? "never"}   Persona-aware: ${cfg.personaAware ? "on" : "off"}   Auto-inject: ${cfg.autoInject ? "on" : "off"}   Tool-visibility debug: ${cfg.hideTools ? "off" : "on"}`,
           "--- 10 most recent ---",
           rowsToText(recall("", 10, null, null)),
         ];
