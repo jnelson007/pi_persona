@@ -11,6 +11,13 @@ You are licensed the **Persona code and tooling** under the terms in `LICENSE`.
 You are **not** being given a copy of the Chatterbox model weights by Persona;
 you install Chatterbox yourself and hold that license directly.
 
+**Optional memory component.** Persona includes an optional longterm memory
+extension (installed only if you pass `--memory`). It stores agent-written
+memories in a local SQLite database at `~/.pi/agent/memory/data/memory.db`
+on your own machine. Nothing is transmitted, synced, or hosted. You may
+inspect, export, or delete that database at any time; deleting it and its
+WAL/SHM sidecar files is a complete reset.
+
 ## 2. Consent rule (the one that matters)
 
 **You may only clone a voice that you own, or that you have the speaker's
@@ -44,6 +51,9 @@ those terms, not these.
   speech in your jurisdiction (e.g., disclosure requirements, defrauding,
   impersonation).
 - You must keep the voice reference sample private. It is biometric data.
+- If you use the optional memory extension, you are responsible for what the
+  agent stores there. Review it if it matters (`sqlite3` one-liner in the
+  README) and delete it when you want a clean slate.
 
 ## 5. Disclaimer
 

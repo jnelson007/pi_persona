@@ -18,6 +18,9 @@ sample, talk. Nothing about your voice leaves the machine.
 - **`-16 dBFS` loudness normalization** baked in, so output is at a sane level.
 - **A pi-agent extension** — `/persona`, `/speak`, `/mute`, `/test` — so a
   coding agent talks back to you in your cloned voice.
+- **Longterm memory (optional)** — a SQLite-backed memory core that survives
+  restarts, so your agent remembers your name, your projects, and your
+  decisions. Pure TypeScript, zero dependencies, opt-in with `--memory`.
 - **Auto-exit on idle** and a systemd user unit. Installs idempotently.
 
 ## Two ways to use it
@@ -27,8 +30,13 @@ sample, talk. Nothing about your voice leaves the machine.
 2. **For pi (Persona for Pi).** Add the extension and your pi agent
    speaks its answers in your cloned voice, with a pre-recorded "thinking"
    ack before it starts working.
+3. **Longterm memory (optional add-on).** Install with `--memory` and your
+   pi agent stops waking up blank. It decides what to keep, injects a
+   memory core at session start, and you can inspect or wipe everything
+   at any time. Works with or without the voice pieces.
 
-Same engine, two boxes. The core is the product; pi is the demo.
+Same engine, two boxes plus an optional brain. The core is the product;
+pi is the demo; memory is what makes the demo feel like a companion.
 
 ## Requirements
 
@@ -45,7 +53,7 @@ Same engine, two boxes. The core is the product; pi is the demo.
 git clone <this-repo> ~/persona
 cd ~/persona
 cp /path/to/your-voice.wav daemon/reference.wav   # 10-20s of clean speech
-./install.sh           # venv + chatterbox + acks + systemd + pi extension
+./install.sh --memory   # voice + pi extension + longterm memory
 tts-clone "Hello, I am speaking from a daemon on my CPU."
 ```
 
@@ -68,6 +76,7 @@ make sure that remote is private.
 
 ```
 extension/persona.ts        pi extension: /persona, /speak, /mute, /test, acks
+extension/memory.ts         pi extension: longterm memory (optional, --memory)
 daemon/tts-daemon.py        resident TTS server (Unix socket, Chatterbox)
 daemon/tts-client.py        text -> daemon -> serialized playback
 daemon/tts-gen.py           bakes the pre-recorded "thinking" acks
@@ -85,6 +94,35 @@ After install, the live copies live at:
 - Runtime dir:      `~/.pi/agent/pi-tts/` (socket, log, baked acks)
 - Acks baked to:    `~/.pi/agent/pi-tts/acks/ack_00..07.wav`
 - Unit:             `~/.config/systemd/user/tts-daemon.service`
+
+With `--memory` (optional):
+
+- Live memory ext:  `~/.pi/agent/extensions/memory.ts`
+- Memory data:      `~/.pi/agent/memory/` (SQLite db + log; inspect with sqlite3)
+
+## Longterm memory (optional)
+
+Pass `--memory` to `install.sh` and the agent gets a persistent memory core:
+
+- **Remember / recall / forget tools** — the agent decides what's worth
+  keeping (names, decisions, project state, preferences, small talk that
+  mattered).
+- **Session-start injection** — the most relevant memories load into the
+  prompt, so the agent doesn't wake up blank.
+- **Zero dependencies** — pure TypeScript on Node's built-in `node:sqlite`
+  (needs Node 22.5+, which the current pi ships).
+- **You own the data** — one SQLite file at
+  `~/.pi/agent/memory/data/memory.db`. Inspect it, copy it, delete it. No
+  server, no sync, nothing leaves the machine.
+
+```
+sqlite3 ~/.pi/agent/memory/data/memory.db 'select * from memories;'
+rm ~/.pi/agent/memory/data/memory.db*   # total amnesia
+```
+
+A config file at `~/.pi/agent/memory/config.json` can tune it
+(`enabled`, `recallLimit`, `autoInject`, paths). No config needed — the
+built-in defaults match what you see here.
 
 ## Environment overrides
 

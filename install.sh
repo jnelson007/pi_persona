@@ -4,15 +4,18 @@
 #   ./install.sh               full install
 #   ./install.sh --skip-acks   skip the (slow) ack bake
 #   ./install.sh --skip-venv   reuse an existing venv
+#   ./install.sh --memory      also install the optional longterm memory extension
 set -euo pipefail
 cd "$(dirname "$0")"
 
 SKIP_ACKS=0
 SKIP_VENV=0
+MEMORY=0
 for a in "$@"; do
   case "$a" in
     --skip-acks) SKIP_ACKS=1 ;;
     --skip-venv) SKIP_VENV=1 ;;
+    --memory)    MEMORY=1 ;;
     *) echo "unknown flag: $a" >&2; exit 2 ;;
   esac
 done
@@ -68,6 +71,12 @@ fi
 say "3/5 deploy pi extension"
 mkdir -p "$(dirname "$EXT")"
 cp extension/persona.ts "$EXT"
+if [ "$MEMORY" -eq 1 ]; then
+  cp extension/memory.ts "$(dirname "$EXT")/memory.ts"
+  mkdir -p "$HOME/.pi/agent/memory/data"
+  say "3b/5 longterm memory extension"
+  echo "memory extension deployed; data lives at ~/.pi/agent/memory/"
+fi
 
 say "4/5 runtime dirs + acks"
 mkdir -p "$RT/acks"
@@ -90,3 +99,13 @@ Verify:   tts-clone "hello world"
 Logs:     tail -f $RT/tts.log
 Status:   systemctl --user status tts-daemon
 EOF
+
+if [ "$MEMORY" -eq 1 ]; then
+  cat <<EOF
+
+Longterm memory is installed. The agent now keeps persistent memories in
+~/.pi/agent/memory/data/memory.db. Inspect or wipe them anytime:
+  sqlite3 ~/.pi/agent/memory/data/memory.db 'select * from memories;'
+  rm ~/.pi/agent/memory/data/memory.db*   # forget everything
+EOF
+fi
