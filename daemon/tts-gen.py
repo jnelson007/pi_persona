@@ -72,8 +72,16 @@ def main() -> int:
             dev = "cpu"
     elif dev != "cpu":
         dev = "cpu"
-    print(f"loading model (one-time, ~9s, device={dev}) ...")
-    model = ChatterboxTurboTTS.from_pretrained(device=dev, nano=True)
+    model_choice = os.environ.get("TTS_MODEL", "nano").strip().lower()
+    nano = model_choice != "turbo"
+    print(f"loading model (one-time, ~9s, device={dev}, model={'turbo' if not nano else 'nano'}) ...")
+    try:
+        model = ChatterboxTurboTTS.from_pretrained(device=dev, nano=nano)
+    except Exception as e:
+        if nano:
+            raise
+        print(f"turbo model failed ({e!r}); falling back to nano", file=sys.stderr)
+        model = ChatterboxTurboTTS.from_pretrained(device=dev, nano=True)
 
     manifest = []
     for i, line in enumerate(lines):

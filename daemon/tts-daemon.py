@@ -45,6 +45,7 @@ SOCK = os.path.join(HOME, ".pi", "agent", "pi-tts", "daemon.sock")
 LOG = os.path.join(HOME, ".pi", "agent", "pi-tts", "tts.log")
 IDLE_TIMEOUT = int(os.environ.get("TTS_DAEMON_IDLE", "300"))  # seconds
 DEVICE = os.environ.get("TTS_DEVICE", "cpu").strip().lower()  # cpu | cuda | auto
+MODEL = os.environ.get("TTS_MODEL", "nano").strip().lower()  # nano | turbo
 QUIT = "__quit__"
 
 
@@ -235,8 +236,16 @@ def main() -> int:
 
     log(f"loading model (idle_timeout={IDLE_TIMEOUT}s) ...")
     dev = resolve_device(DEVICE)
-    log(f"using device={dev}")
-    model = ChatterboxTurboTTS.from_pretrained(device=dev, nano=True)
+    nano = MODEL != "turbo"
+    log(f"using device={dev}, model={'turbo' if not nano else 'nano'}")
+    try:
+        model = ChatterboxTurboTTS.from_pretrained(device=dev, nano=nano)
+    except Exception as e:
+        if nano:
+            raise
+        # turbo is opt-in; if it can't load here (OOM, VRAM), stay alive on nano
+        log(f"turbo model failed to load ({e!r}); falling back to nano")
+        model = ChatterboxTurboTTS.from_pretrained(device=dev, nano=True)
     log(f"model ready, sr={model.sr}")
 
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)

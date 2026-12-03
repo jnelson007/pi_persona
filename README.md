@@ -146,6 +146,9 @@ Python defaults are script-relative; override per-run if you move files:
   `cuda`, or `auto` (cuda if a CUDA/ROCm device is visible, else cpu).
   Set it in `tts-daemon.service` (`Environment=TTS_DEVICE=...`) for the
   daemon, and in the shell environment for `tts-gen.py` (ack-bake).
+- `TTS_MODEL`        `nano` (default) or `turbo`. Turbo is higher fidelity but
+  heavier; if it fails to load the daemon falls back to nano with a log line.
+  Same split: unit file for the daemon, shell env for `tts-gen.py`.
 
 ## Key behaviors (do not "fix" these)
 
