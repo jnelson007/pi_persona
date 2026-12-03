@@ -44,7 +44,27 @@ REF = os.environ.get("TTS_REFERENCE", os.path.join(HERE, "reference.wav"))
 SOCK = os.path.join(HOME, ".pi", "agent", "pi-tts", "daemon.sock")
 LOG = os.path.join(HOME, ".pi", "agent", "pi-tts", "tts.log")
 IDLE_TIMEOUT = int(os.environ.get("TTS_DAEMON_IDLE", "300"))  # seconds
+DEVICE = os.environ.get("TTS_DEVICE", "cpu").strip().lower()  # cpu | cuda | auto
 QUIT = "__quit__"
+
+
+def resolve_device(want: str) -> str:
+    """Resolve TTS_DEVICE to a torch device name.
+
+    cpu (default) | cuda | auto (cuda if visible, else cpu).
+    Falls back to cpu with a log line rather than crashing.
+    """
+    if want == "cpu":
+        return "cpu"
+    try:
+        import torch
+    except Exception:
+        log(f"TTS_DEVICE={want!r}: torch unavailable, using cpu")
+        return "cpu"
+    if want in ("auto", "cuda", "gpu") and torch.cuda.is_available():
+        return "cuda"
+    log(f"TTS_DEVICE={want!r}: no CUDA device visible, using cpu")
+    return "cpu"
 
 
 def log(msg: str) -> None:
@@ -214,7 +234,9 @@ def main() -> int:
         os.unlink(SOCK)
 
     log(f"loading model (idle_timeout={IDLE_TIMEOUT}s) ...")
-    model = ChatterboxTurboTTS.from_pretrained(device="cpu", nano=True)
+    dev = resolve_device(DEVICE)
+    log(f"using device={dev}")
+    model = ChatterboxTurboTTS.from_pretrained(device=dev, nano=True)
     log(f"model ready, sr={model.sr}")
 
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)

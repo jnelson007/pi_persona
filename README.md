@@ -142,6 +142,10 @@ Python defaults are script-relative; override per-run if you move files:
 - `TTS_PYTHON`       python with the chatterbox venv
 - `TTS_ACK_LINES`    path to ack-lines.json (tts-gen.py)
 - `TTS_DAEMON_IDLE`  seconds before the daemon self-exits (default 300)
+- `TTS_DEVICE`       torch device for model loading: `cpu` (default),
+  `cuda`, or `auto` (cuda if a CUDA/ROCm device is visible, else cpu).
+  Set it in `tts-daemon.service` (`Environment=TTS_DEVICE=...`) for the
+  daemon, and in the shell environment for `tts-gen.py` (ack-bake).
 
 ## Key behaviors (do not "fix" these)
 

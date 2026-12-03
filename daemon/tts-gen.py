@@ -63,8 +63,17 @@ def main() -> int:
         return 1
 
     os.makedirs(OUT, exist_ok=True)
-    print("loading model (one-time, ~9s) ...")
-    model = ChatterboxTurboTTS.from_pretrained(device="cpu", nano=True)
+    dev = os.environ.get("TTS_DEVICE", "cpu").strip().lower()
+    if dev in ("auto", "cuda", "gpu"):
+        try:
+            import torch
+            dev = "cuda" if torch.cuda.is_available() else "cpu"
+        except Exception:
+            dev = "cpu"
+    elif dev != "cpu":
+        dev = "cpu"
+    print(f"loading model (one-time, ~9s, device={dev}) ...")
+    model = ChatterboxTurboTTS.from_pretrained(device=dev, nano=True)
 
     manifest = []
     for i, line in enumerate(lines):
