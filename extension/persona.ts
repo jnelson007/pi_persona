@@ -49,7 +49,7 @@ const PERSONAS_FILE = path.join(DIR, "personas.json");
 const CURRENT_FILE = path.join(DIR, "current.json");
 const TTS_LOG = path.join(DIR, "tts.log");
 const TTS_CMD = process.env.PI_VOICE_TTS || "/usr/local/bin/tts-clone";
-const MAX_CHARS = 1000; // don't feed huge dumps to TTS
+const MAX_CHARS = 6000; // safety valve only: code dumps are stripped above; this stops pathological walls of text
 
 // Resident daemon (model stays loaded) — ~/voices/tts-daemon.py
 const DAEMON_PY = path.join(os.homedir(), "voices", "tts-daemon.py");
